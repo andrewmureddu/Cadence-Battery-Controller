@@ -1,43 +1,47 @@
-# Cadence Battery Controller (CBC)
+# Cadence
 
-The **Cadence Battery Controller (CBC)** is an implementation of the [Cadence Control Law (CCL)](https://github.com/andrewmureddu/cadence-control-law).  
-It demonstrates how heterogeneous energy storage modules (e.g., LFP, NMC, LTO, ultracapacitors, flywheels) can be orchestrated in cadence to extend life, reduce cost-of-ownership, and improve resilience under real-world duty.
+**Wear-aware orchestration of heterogeneous unit pools.**
 
----
+A pool of units serves a shared demand, and using a unit wears it out. Cadence is a control
+framework for deciding:
 
-## Core Idea
-By rotating modules through three roles — **bulk**, **alignment**, and **sprinters** — in a repeating cadence (e.g., 2–2–3), the controller:
+- how to split the demand across units moment to moment (**dispatch**)
+- how to keep each unit's internal state in its healthy band (**alignment**)
+- which unit plays which role over time, so the pool wears out on a schedule you chose
+  (**cadence**)
 
-- Suppresses ΔSoC exposure by an order of magnitude.  
-- Synchronizes aging across chemistries.  
-- Extends usable pack life from 2–3 years to >10 years in fleet duty.  
-- Improves hot and cold performance by letting sprinters absorb bursts and regen.  
-- Flattens cost-of-ownership across the system lifetime.  
+The project began as a battery controller (LFP bulk + LTO sprinters). It is being rebuilt from
+first principles so that the same core applies to energy storage, storage tiers, pump plants,
+compute, fleets and more.
 
----
+## Start here
 
-## Contents
-- `/simulations/` — notebooks and CSVs showing model results.  
-- `/docs/` — design notes, diagrams, and controller logic.  
-- `/figures/` — schematic diagrams and results plots.  
-- [References](references.md) — Zenodo DOIs and related sources.
+- [`docs/napkin.md`](docs/napkin.md): the first-principles version. It covers three levers, the
+  conditions under which each one helps, closed-form results, and an honest comparison against
+  the v0 claims.
+- [`sim/napkin_checks.py`](sim/napkin_checks.py): reproduces every number in the napkin doc.
+  Pure Python, no dependencies.
 
----
+  ```
+  python3 sim/napkin_checks.py
+  ```
 
-## Why This Matters
-Electric vehicles and stationary storage today rely on single-pack chemistries that degrade quickly under stress.  
-The CBC shows how cadence orchestration can turn fragile packs into **long-lived ensembles**, lowering replacement costs and making sustainable transport more practical worldwide.
+- [`archive/v0-battery-sketch/`](archive/v0-battery-sketch/): the original battery disclosure,
+  appendix, figures and stress-test CSVs, kept as they were.
 
----
+## Status
+
+This is an early sketch. The results come from toy models and are meant to show which ideas hold
+up and why, not to predict real-world performance.
 
 ## License
-This repository is released under the **Creative Commons Zero v1.0 Universal (CC0)** license.  
-It is open prior art: free for anyone to study, use, or adapt without restriction.
 
----
+[CC0 1.0 Universal](LICENSE.md). Released as open prior art: free for anyone to study, use or
+adapt without restriction.
 
 ## Citation
-When referencing this work, please cite as:
 
-> Mureddu, A. (2025). *Cadence Battery Controller (Embodiment of the Cadence Control Law).* GitHub repository.  
-> DOI: https://doi.org/10.5281/zenodo.17169371
+> Mureddu, A. (2025). *Cadence Battery Controller (Embodiment of the Cadence Control Law).*
+> GitHub repository. DOI: https://doi.org/10.5281/zenodo.17169371
+
+That DOI refers to the v0 battery version.
