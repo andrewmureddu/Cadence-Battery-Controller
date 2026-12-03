@@ -26,6 +26,13 @@ compute, fleets and more.
   python3 sim/napkin_checks.py
   ```
 
+- [`docs/roles-and-cadence.md`](docs/roles-and-cadence.md): first per-unit simulations of the
+  anchor / mediator / sprinter rotation on grid frequency regulation, covering what wins, what
+  loses and why.
+- [`cadence/`](cadence/): the core package (band splitter, dispatch policies, simulation loop,
+  battery unit model). Pure Python, no dependencies.
+- [`experiments/`](experiments/): runnable experiments. Each one lists the predictions made before
+  it was first run. Results are in `experiments/results/`.
 - [`archive/v0-battery-sketch/`](archive/v0-battery-sketch/): the original battery disclosure,
   appendix, figures and stress-test CSVs, kept as they were.
 

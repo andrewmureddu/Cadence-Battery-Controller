@@ -84,6 +84,11 @@ only when there is a fixed engagement cost or a recovery effect (Lever 3). The v
 This one formula covers two practices that are usually treated separately: battery cells sharing
 current in parallel, and lead/lag rotation in pump and chiller plants.
 
+**Update from simulation** ([roles-and-cadence.md](roles-and-cadence.md)): there is a third
+condition. Rotation also pays when a role is **indivisible**, meaning only a few units can hold it
+at a time (the front of a paceline, the one unit on a converter). Where power is divisible,
+sharing beat role rotation at every setting tested.
+
 ---
 
 ## 3. Lever 2: specialize by frequency band (bulk / sprinter)
@@ -230,8 +235,8 @@ Under CC0, publishing that combination clearly and precisely is what makes it us
 
 ## 7. Open questions and next steps
 
-1. **What did "2–2–3" mean?** If it encoded something (number of units per role, time slots,
-   phases), it should be mapped onto the levers above.
+1. ~~What did "2–2–3" mean?~~ Answered: three roles (anchor, mediators, sprinters) rotated through
+   the units. Simulated in [roles-and-cadence.md](roles-and-cadence.md).
 2. **Domain-agnostic core.** A small library where each domain supplies its unit models (`w_i`,
    state dynamics, limits) and the core supplies dispatch, alignment and cadence.
 3. **Recovery dynamics.** Add state that recovers during rest, so Lever 3's own benefit can be
