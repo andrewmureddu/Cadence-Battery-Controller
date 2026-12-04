@@ -120,11 +120,9 @@ Plenty of real systems have indivisible roles:
 
 ## 6. Next
 
-1. **Switched-bus architecture experiment.** This is the most promising home for anchor /
-   mediator / sprinter rotation. Compare N per-module converters against 3 role buses plus a
-   contactor matrix with cadence and steering, on converter cost plus wear. The hypothesis to
-   test is that cadence plus steering recovers most of sharing's life at a fraction of the
-   power-electronics cost.
+1. ~~Switched-bus architecture experiment.~~ Done on vehicle duty: see
+   [three-bus-vehicle.md](three-bus-vehicle.md). The three-bus design lost to a plain 2-bus
+   LFP + LTO hybrid. The hybrid wins in the cold.
 2. **Make steered sharing the default** in the core. It is free and it works.
 3. **Real frequency data.** The UK and Nordic grid operators publish it, but this environment's
    network policy blocks those hosts. It needs `api.neso.energy` (or similar) allowed.

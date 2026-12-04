@@ -29,6 +29,8 @@ compute, fleets and more.
 - [`docs/roles-and-cadence.md`](docs/roles-and-cadence.md): first per-unit simulations of the
   anchor / mediator / sprinter rotation on grid frequency regulation, covering what wins, what
   loses and why.
+- [`docs/three-bus-vehicle.md`](docs/three-bus-vehicle.md): the three-bus architecture on vehicle
+  duty, with LTO doing its real job (spikes and braking) and LFP's cold charge limits modelled.
 - [`cadence/`](cadence/): the core package (band splitter, dispatch policies, simulation loop,
   battery unit model). Pure Python, no dependencies.
 - [`experiments/`](experiments/): runnable experiments. Each one lists the predictions made before

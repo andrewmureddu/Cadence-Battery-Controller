@@ -221,3 +221,174 @@ class RolePolicy:
         lam = self.soft
         share = _split_by_capacity(p, range(len(units)), units)
         return [lam * u[i] + (1 - lam) * share[i] for i in range(len(units))]
+
+
+INF = float("inf")
+
+
+class BusPolicy(RolePolicy):
+    """Roles as physical buses, with a spike / braking rule for sprinters.
+
+    Architectures (arch):
+      single      every unit on one passive DC bus (a normal pack)
+      hess        anchors on the direct bus, sprinters behind one converter
+      three_bus   anchors on the direct bus, mediators behind converter M,
+                  sprinters behind converter S; units are switched between
+                  buses by contactors when the cadence changes their role
+      per_module  every unit behind its own converter (fully controllable)
+
+    Dispatch, every step:
+      1. sprinters absorb braking first (all negative power they can take)
+         and cover the part of a positive demand above `spike_kw`
+      2. alignment: sprinters are pulled back to `sprint_target` charge
+         ("pool" = the charge level of the non-sprinters);
+         the counter-flow is carried by mediators (else anchors)
+      3. mediators carry `rest` x their capacity share of the remaining load
+         (rest < 1 lets the cadence rest worn units on the mediator bus)
+      4. anchors carry the rest; anything a bus cannot take spills to the
+         other buses' headroom, and what is left is unserved (for braking:
+         lost to the friction brakes)
+    """
+
+    def __init__(self, units, dt, arch="three_bus", initial=None, mode="fixed",
+                 groups=None, rotate_every_s=2 * 3600, spike_kw=20.0,
+                 sprint_target=0.5, k_align_per_h=4.0, conv_kw=None, rest=1.0,
+                 wear_k=1.3, label=None):
+        if arch not in ("single", "hess", "three_bus", "per_module"):
+            raise ValueError(arch)
+        initial = list(initial) if initial else ["anchor"] * len(units)
+        counts = tuple(initial.count(r) for r in ROLES)
+        super().__init__(units, dt, counts=counts, mode=mode, rotate_every_s=rotate_every_s,
+                         wear_k=wear_k, initial=initial, groups=groups)
+        self.arch = arch
+        self.spike = spike_kw
+        self.s_target = sprint_target
+        self.k_align = k_align_per_h
+        self.conv = {"anchor": INF, "mediator": INF, "sprinter": INF}
+        if conv_kw:
+            self.conv.update(conv_kw)
+        self.rest = rest
+        self.realloc = arch in ("single", "per_module")
+        self.name = label or f"{arch} {mode}"
+        # per-module: health-steered weights for the non-sprinter units
+        self.weights = [u.capacity for u in units]
+        self._last_rate = [(0.0, 0.0)] * len(units)
+
+    def on_converter(self, i):
+        if self.arch == "single":
+            return False
+        if self.arch == "per_module":
+            return True
+        return self.assign[i] != "anchor"
+
+    def _steer_weights(self):
+        rates = []
+        for i, u in enumerate(self.units):
+            d, th = u.d_cycle(self.wear_k) + u.d_crate, u.throughput_kwh
+            d0, th0 = self._last_rate[i]
+            self._last_rate[i] = (d, th)
+            rates.append((d - d0) / (th - th0) if th > th0 else None)
+        known = [r for r in rates if r]
+        if known:
+            mean = sum(known) / len(known)
+            self.weights = [u.capacity * ((mean / r) if r else 1.0)
+                            for u, r in zip(self.units, rates)]
+
+    def _bus_caps(self, members, lims, role):
+        dis = min(self.conv[role], sum(lims[i][0] for i in members))
+        chg = min(self.conv[role], sum(lims[i][1] for i in members))
+        return dis, chg
+
+    @staticmethod
+    def _spread(power, members, lims, weights=None):
+        """Split a bus's power across its members in proportion to each
+        member's limit in that direction (passive sharing on a bus)."""
+        out = {}
+        if not members:
+            return out
+        k = 0 if power >= 0 else 1
+        w = {i: lims[i][k] * (weights[i] if weights else 1.0) for i in members}
+        tot = sum(w.values())
+        if tot <= 0:
+            w = {i: 1.0 for i in members}
+            tot = float(len(members))
+        for i in members:
+            out[i] = power * w[i] / tot
+        return out
+
+    def dispatch(self, t, p):
+        if t >= self.next_rotation:
+            self._rotate()
+            if self.arch == "per_module":
+                self._steer_weights()
+            self.next_rotation += self.rotate_every
+        units, dt = self.units, self.dt
+        lims = [x.limits(dt) for x in units]
+        A = [i for i, r in enumerate(self.assign) if r == "anchor"]
+        M = [i for i, r in enumerate(self.assign) if r == "mediator"]
+        S = [i for i, r in enumerate(self.assign) if r == "sprinter"]
+        u = [0.0] * len(units)
+
+        # 1-2. sprinters: braking first, spikes, plus alignment
+        s_dis, s_chg = self._bus_caps(S, lims, "sprinter") if S else (0.0, 0.0)
+        if p < 0:
+            s_base = max(p, -s_chg)
+        elif p > self.spike:
+            s_base = min(p - self.spike, s_dis)
+        else:
+            s_base = 0.0
+        s = s_base
+        if S:
+            cap_s = sum(units[i].capacity for i in S)
+            soc_s = sum(units[i].soc * units[i].capacity for i in S) / cap_s
+            if self.s_target == "pool":
+                rest_ = A + M
+                tgt = (sum(units[i].soc * units[i].capacity for i in rest_) /
+                       sum(units[i].capacity for i in rest_)) if rest_ else soc_s
+            else:
+                tgt = self.s_target
+            s = min(s_dis, max(-s_chg, s_base + self.k_align * cap_s * (soc_s - tgt)))
+        align = s - s_base            # >0: sprinters push energy out to the LFP side
+        base = p - s_base             # what the non-sprinters carry before alignment
+
+        # 3. mediators
+        lfp = A + M
+        cap_l = sum(units[i].capacity for i in lfp) or 1.0
+        m = 0.0
+        if M:
+            m_dis, m_chg = self._bus_caps(M, lims, "mediator")
+            share = sum(units[i].capacity for i in M) / cap_l
+            m = min(m_dis, max(-m_chg, self.rest * share * base - align))
+        # 4. anchors take the rest, spill to other buses' headroom
+        a = base - align - m
+        a_dis, a_chg = self._bus_caps(A, lims, "anchor") if A else (0.0, 0.0)
+        if a > a_dis:
+            extra = a - a_dis
+            a = a_dis
+            if M:
+                take = min(extra, max(0.0, m_dis - m)); m += take; extra -= take
+            if S:
+                take = min(extra, max(0.0, s_dis - s)); s += take; extra -= take
+            a += extra                        # left on anchors -> clipped -> unserved
+        elif a < -a_chg:
+            extra = a + a_chg                 # negative
+            a = -a_chg
+            if M:
+                take = max(extra, min(0.0, -m_chg - m)); m += take; extra -= take
+            if S:
+                take = max(extra, min(0.0, -s_chg - s)); s += take; extra -= take
+            a += extra
+
+        if self.arch == "per_module":
+            for i, v in self._spread(a + m, lfp, lims, self.weights).items():
+                u[i] += v
+        else:
+            for i, v in self._spread(a, A, lims).items():
+                u[i] += v
+            for i, v in self._spread(m, M, lims).items():
+                u[i] += v
+        for i, v in self._spread(s, S, lims).items():
+            u[i] += v
+        if not A and not M and not S:
+            raise ValueError("no units")
+        return u
