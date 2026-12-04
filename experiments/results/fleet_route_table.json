@@ -1,0 +1,90 @@
+{
+ "hard": {
+  "1.0": {
+   "damage_per_day": 0.0004032692662652368,
+   "derate_kwh": 0.0
+  },
+  "0.95": {
+   "damage_per_day": 0.00041384586224770404,
+   "derate_kwh": 0.0
+  },
+  "0.9": {
+   "damage_per_day": 0.00042596496280765796,
+   "derate_kwh": 0.0
+  },
+  "0.85": {
+   "damage_per_day": 0.0004399339756963039,
+   "derate_kwh": 0.0
+  },
+  "0.8": {
+   "damage_per_day": 0.000454376959245958,
+   "derate_kwh": 0.3846082593752196
+  }
+ },
+ "medium": {
+  "1.0": {
+   "damage_per_day": 0.0004039014886171138,
+   "derate_kwh": 0.0
+  },
+  "0.95": {
+   "damage_per_day": 0.00041456492169988116,
+   "derate_kwh": 0.0
+  },
+  "0.9": {
+   "damage_per_day": 0.0004267892586382287,
+   "derate_kwh": 0.0
+  },
+  "0.85": {
+   "damage_per_day": 0.0004409550447249022,
+   "derate_kwh": 0.0
+  },
+  "0.8": {
+   "damage_per_day": 0.000457514091954207,
+   "derate_kwh": 0.0
+  }
+ },
+ "easy": {
+  "1.0": {
+   "damage_per_day": 0.0003309802725267827,
+   "derate_kwh": 0.0
+  },
+  "0.95": {
+   "damage_per_day": 0.00033552824621038897,
+   "derate_kwh": 0.0
+  },
+  "0.9": {
+   "damage_per_day": 0.0003407431472169897,
+   "derate_kwh": 0.0
+  },
+  "0.85": {
+   "damage_per_day": 0.000346754576839871,
+   "derate_kwh": 0.0
+  },
+  "0.8": {
+   "damage_per_day": 0.00035373204874421184,
+   "derate_kwh": 0.0
+  }
+ },
+ "rest": {
+  "1.0": {
+   "damage_per_day": 0.0002724793968289467,
+   "derate_kwh": 0.0
+  },
+  "0.95": {
+   "damage_per_day": 0.0002724793968289467,
+   "derate_kwh": 0.0
+  },
+  "0.9": {
+   "damage_per_day": 0.0002724793968289467,
+   "derate_kwh": 0.0
+  },
+  "0.85": {
+   "damage_per_day": 0.0002724793968289467,
+   "derate_kwh": 0.0
+  },
+  "0.8": {
+   "damage_per_day": 0.0002724793968289467,
+   "derate_kwh": 0.0
+  }
+ }
+}

@@ -33,6 +33,9 @@ compute, fleets and more.
   duty, with LTO doing its real job (spikes and braking) and LFP's cold charge limits modelled.
 - [`docs/heated-mediators.md`](docs/heated-mediators.md): heating a small rotating mediator group
   in the cold, with braking overflow put into the heaters and resting modules pre-warmed.
+- [`docs/fleet-rotation.md`](docs/fleet-rotation.md): vehicles (indivisible units) taking turns on
+  hard routes over 20 years, comparing synchronized and staggered retirements. Ends with a summary
+  across all experiments.
 - [`cadence/`](cadence/): the core package (band splitter, dispatch policies, simulation loop,
   battery unit model). Pure Python, no dependencies.
 - [`experiments/`](experiments/): runnable experiments. Each one lists the predictions made before

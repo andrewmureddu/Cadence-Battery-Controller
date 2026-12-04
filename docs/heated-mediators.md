@@ -137,8 +137,7 @@ Across four experiments, the pattern is consistent:
 
 **Promising next directions:**
 
-1. **Fleet-level rotation.** Vehicles, not modules, take turns on the hard routes (mountain vs
-   urban). Each vehicle is an indivisible unit, which is the condition where rotation wins.
+1. ~~Fleet-level rotation.~~ Done: see [fleet-rotation.md](fleet-rotation.md).
 2. **Cheaper LTO.** Find the LTO price, and the climate, at which the hybrid beats a heated LFP
    pack.
 3. **Real data.** Real cold-charging degradation curves and real fleet duty cycles.
