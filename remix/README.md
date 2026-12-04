@@ -95,6 +95,72 @@ B4 is the test to run first on any new duty: if the fast band holds a small shar
 
 ---
 
+## Heat
+
+Everything above is isothermal at 25 °C, so it can't see what the original stress tests were about: temperature. [`thermal.py`](thermal.py) adds it, using the same controller on the same traces:
+
+- **Self-heating.** Each class is a lumped thermal mass heated by its own I²R loss.
+- **Cooling.** Every module leaks heat to ambient. A liquid loop adds a path to coolant that a chiller holds at 30 °C.
+- **Temperature-driven ageing.** Cycle and calendar ageing speed up with temperature (Arrhenius).
+- **A whole day.** The day's two runs are back to back, so heat carries over.
+
+There are two climates:
+
+- **Heatwave:** every duty day is like the repository's traces (35 °C for the mountain run, 42 °C for the urban runs), parked at 32 °C the rest of the time. It's a stress test, like the original ones, not an average year.
+- **Temperate:** 20 °C on duty, 15 °C parked.
+
+### T1. The bulk runs a few degrees above the weather
+
+![A heatwave day](figures/T1_heatwave_day.png)
+
+A passively cooled 30 kWh bulk peaks at **48.0 °C** in the heatwave, 6 °C above the air. Sprinters bring that down to **43–44 °C** and stretch the bulk's life from **2.27 to 2.70–2.75 years (+19–21%)**. That's the largest heat relief anywhere in the sweep, because 30 kWh is the smallest, hardest-worked bulk.
+
+The heat doesn't disappear. Without their own cooling, the sprinters pass 55 °C within 90 minutes and reach 104 °C by the end of the day. The hot seat needs its own liquid loop.
+
+### T2. Sprinters move heat; they don't remove it
+
+![Heat budget](figures/T2_heat_budget.png)
+
+| 30 kWh bulk, 5 kWh sprinters, heatwave | Bulk I²R | Sprinter I²R | Converters | Total, kWh/day | Bulk life |
+|---|---|---|---|---|---|
+| Bulk alone | 1.69 | – | – | 1.69 | 2.27 yr |
+| Low-pass split (60 s) | 0.77 | 2.50 | 1.63 | 4.90 | 2.70 yr |
+| Peaks above 1.0C | 1.42 | 0.20 | 0.53 | 2.15 | 2.45 yr |
+| Peaks above 0.7C | 1.14 | 0.64 | 0.76 | 2.54 | 2.58 yr |
+| Peaks above 0.5C | 0.80 | 1.26 | 1.35 | 3.41 | 2.75 yr |
+
+The low-pass split nearly triples the losses, because it routes every fast swing of a stop-and-go cycle (72 kWh a day) through sprinters and converters. Capping the bulk at 0.5C buys slightly *more* bulk life for 30% less loss.
+
+When the bulk's wear is heat, the sprinters should take the peaks, not the high frequencies. Heat grows with P², so the tallest peaks hold most of it. The boundary between roles should follow the wear mechanism: cut by timescale when the bulk wears by cycling, by amplitude when it wears by heat.
+
+### T3. Cool the bulk, or add sprinters?
+
+![Two ways to fight heat](figures/T3_two_ways.png)
+
+In the heatwave, **cooling the bulk does more for its life than sprinters do**. A 30 kWh bulk goes from 2.27 to **3.34 years** when chilled, against at most 2.75 years with sprinters on an air-cooled bulk. Sprinters on top of a chilled bulk add at most another 0.15 years. In a heatwave, life is set by the weather (calendar ageing at 32–42 °C), and only cooling reaches it.
+
+On cost, **the bulk alone with plain air cooling is cheapest in every case**: both climates, all three sizes. The cheapest ensemble always shrinks its sprinters to the smallest size tried (2 kWh), which is the optimizer saying they don't pay.
+
+### T4. What would sprinters have to cost?
+
+This is the price at which the whole sprinter side (LTO, controls and its liquid loop) would break even against the cheapest bulk-only design, using the most favourable ensemble configuration:
+
+| Bulk | Heatwave | Temperate |
+|---|---|---|
+| 30 kWh | $406 | $357 |
+| 45 kWh | none | none |
+| 75 kWh | none | none |
+
+For the 30 kWh bulk, the most favourable configuration is 7.5 kWh of LTO shaving peaks above 0.5C. Today that sprinter side costs about $7,400. "None" means the ensemble's extra losses outweigh its life gain even if the sprinters were free.
+
+**So heat doesn't rescue the battery case on this duty.** The bulk's own I²R heat is a small part of its temperature. Most of the temperature comes from the weather, which sprinters can't touch. Three things from this section are worth keeping:
+
+- the hot seat needs dedicated cooling,
+- for a heat-limited bulk, shave peaks rather than filter frequencies,
+- every kWh routed through a sprinter pays a conversion toll, so a sprinter class has to earn its throughput.
+
+---
+
 ## Assumptions
 
 | | LFP (bulk) | LTO (sprinters) |
@@ -105,13 +171,19 @@ B4 is the test to run first on any new duty: if the fast band holds a small shar
 | Calendar life, no cycling | 15 yr | 25 yr |
 | Max charge / discharge | 1C (0.3C near 0 °C) / 3C | 10C / 10C |
 | Cost | $100/kWh | $500/kWh |
+| *Thermal model (`thermal.py` only)* | | |
+| Resistive loss at 1C | 2% | 0.8% |
+| Heat capacity | 8 kJ/K per kWh | 14 kJ/K per kWh |
+| Arrhenius activation energy, cycling / calendar | 31.7 / 50 kJ/mol | 30 / 30 kJ/mol |
 
 Other modelling choices:
 
 - **Ageing.** Rainflow counting (ASTM E1049) with Miner's sum, cycle and calendar damage added.
 - **Converters.** 60 W fixed loss when on, plus 1×10⁻⁶ W⁻¹·P² conduction loss.
 - **Module modelling.** Within each class, modules share or rotate as described, so class-level ageing applies. B2 checks that by simulating the five sprinter modules one by one.
-- **Not modelled.** Thermal dynamics, cell spread inside a module, internal-resistance losses, chemistry-specific fade shapes.
+- **Cooling (`thermal.py`).** Still air: 1 W/K per kWh to ambient. Liquid: 10 W/K per kWh (bulk) or 30 W/K per kWh (sprinters) to coolant chilled to 30 °C, plus 0.5 W/K per kWh of leakage to ambient. Chiller COP is 3. Liquid hardware costs $20 per kWh cooled plus $1,000 for the chiller.
+- **Thermal-aware dispatch (`thermal.py`).** With the thermal model on, the controller counts the cells' I²R as well as converter loss when deciding how many sprinter converters to run.
+- **Not modelled.** Cell spread inside a module, resistance that changes with temperature or age, chemistry-specific fade shapes. B1–B5 are isothermal at 25 °C.
 
 The parameters are round numbers in the usual published ranges, not fits to any product. Change them at the top of `embodiment.py`.
 
@@ -121,4 +193,8 @@ The parameters are round numbers in the usual published ranges, not fits to any 
 python3 embodiment.py
 ```
 
-Needs `numpy`, `pandas` and `matplotlib`. It takes about 15 seconds, writes `figures/` (including `B5_design_grid.csv`, every design in the sweep), and prints every number above.
+```bash
+python3 thermal.py
+```
+
+Needs `numpy`, `pandas` and `matplotlib`. `embodiment.py` takes about 15 seconds and `thermal.py` about 2½ minutes. They write `figures/`, including `B5_design_grid.csv` and `T_design_grid.csv` (every design in each sweep), and print every number above.

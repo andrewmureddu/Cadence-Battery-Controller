@@ -20,8 +20,12 @@ What is modelled
     times a C-rate penalty, plus calendar ageing. Parameters are round
     numbers in the usual published ranges, not fits to any product.
 
-What is not modelled: temperature dynamics, cell-level spread inside a
-module, internal resistance losses, chemistry-specific fade shapes.
+The experiments in this file are isothermal at 25 °C. simulate() also takes
+an optional thermal model (self-heating, cooling, Arrhenius ageing) and an
+amplitude split (cap_c); thermal.py runs those.
+
+What is not modelled: cell-level spread inside a module, resistance that
+changes with temperature or age, chemistry-specific fade shapes.
 """
 from dataclasses import dataclass
 from pathlib import Path
@@ -71,12 +75,20 @@ class Chem:
     usd_per_kwh: float
     chg_c: float       # max charge C-rate (warm)
     dis_c: float       # max discharge C-rate
+    # thermal model (used only when simulate(..., thermal=...) is called)
+    eps1: float = 0.0       # resistive loss as a fraction of power at 1C
+    cth: float = 0.0        # heat capacity, J/K per kWh of module
+    ea_cyc: float = 0.0     # Arrhenius activation energy, cycling, J/mol
+    ea_cal: float = 0.0     # Arrhenius activation energy, calendar, J/mol
 
 
+# cycle and calendar figures are at 25 °C
 LFP = Chem("LFP", N100=4000, k=1.3, C0=1.0, alpha=0.5, cal_years=15,
-           usd_per_kwh=100, chg_c=1.0, dis_c=3.0)
+           usd_per_kwh=100, chg_c=1.0, dis_c=3.0,
+           eps1=0.02, cth=8000, ea_cyc=31.7e3, ea_cal=50e3)
 LTO = Chem("LTO", N100=15000, k=1.1, C0=4.0, alpha=0.05, cal_years=25,
-           usd_per_kwh=500, chg_c=10.0, dis_c=10.0)
+           usd_per_kwh=500, chg_c=10.0, dis_c=10.0,
+           eps1=0.008, cth=14000, ea_cyc=30e3, ea_cal=30e3)
 LFP_COLD_CHG_C = 0.3          # LFP charge acceptance near 0 °C (plating limit)
 CONTROLS_USD = 2500
 RUNS_PER_DAY, DAYS_PER_YEAR = 2, 300
@@ -137,15 +149,24 @@ def rainflow(x):
     return np.array(ranges), np.array(counts)
 
 
-def cycle_damage(soc, power_w, e_kwh, chem):
-    """Damage (fraction of life) from one run, SoC trace closed to its start."""
+def arrhenius(temp_c, ea):
+    """Ageing-rate multiplier relative to 25 °C."""
+    return np.exp(ea / 8.314 * (1 / 298.15 - 1 / (np.asarray(temp_c) + 273.15)))
+
+
+def cycle_damage(soc, power_w, e_kwh, chem, temp_c=None):
+    """Damage (fraction of life) from one run, SoC trace closed to its start.
+    C-rate and temperature penalties are throughput-weighted."""
     r, c = rainflow(np.r_[soc, soc[0]])
     dmg = (c * r ** chem.k).sum() / chem.N100
     crate = np.abs(power_w) / (e_kwh * 1e3)
     thr = crate.sum()
-    pen = 1.0 if thr == 0 else (
-        crate * (1 + chem.alpha * np.maximum(0, crate - chem.C0))).sum() / thr
-    return dmg * pen
+    if thr == 0:
+        return dmg
+    w = crate * (1 + chem.alpha * np.maximum(0, crate - chem.C0))
+    if temp_c is not None:
+        w = w * arrhenius(temp_c, chem.ea_cyc)
+    return dmg * w.sum() / thr
 
 
 def life_years(dmg_per_run, chem):
@@ -153,16 +174,59 @@ def life_years(dmg_per_run, chem):
     return 1 / per_year
 
 
+def calendar_per_year(temp_duty_c, park_c, chem, dt=1.0):
+    """Calendar ageing per year: duty hours at the simulated cell temperature,
+    every other hour of the year parked at park_c."""
+    duty_s = len(temp_duty_c) * dt
+    park_s = 365 * 86400 - DAYS_PER_YEAR * duty_s
+    rate = (DAYS_PER_YEAR * (arrhenius(temp_duty_c, chem.ea_cal).sum() * dt)
+            + park_s * arrhenius(park_c, chem.ea_cal)) / (365 * 86400)
+    return rate / chem.cal_years
+
+
 # ------------------------------------------------------------ controller ---
 def simulate(P, e_bulk, n_spr=5, e_spr=2.0, tau_b=60.0, tau_a=600.0,
-             dispatch="rotate", cold=False):
-    """One 3.25 h run at 1 Hz. dispatch in {'rotate', 'fixed', 'all'}."""
+             dispatch="rotate", cold=False, thermal=None, cap_c=None):
+    """dispatch in {'rotate', 'fixed', 'all'}.
+
+    cap_c=None: split by timescale (bulk takes the low-pass, tau_b).
+    cap_c=<C-rate>: split by amplitude (bulk takes everything up to cap_c
+        times its energy; sprinters take only the peaks above it).
+
+    thermal=None: one 3.25 h run at 1 Hz, isothermal at 25 °C (B1-B5).
+    thermal=dict(amb=<°C per sample of P>, park_c=<°C>,
+                 bulk=<cooling>, spr=<cooling>)   with each <cooling> =
+                 dict(ua_amb=<W/K per kWh>, ua_cool=<W/K per kWh>,
+                      coolant=<°C or None>):
+        the day's runs back to back, a lumped thermal mass for the bulk class
+        and for each sprinter module, Arrhenius ageing. Every module leaks
+        heat to ambient through ua_amb; a liquid loop adds ua_cool to a
+        coolant that a chiller holds at `coolant` (or at ambient, if ambient
+        is cooler). Results are per *day*.
+    """
     dt = 1.0
-    T = len(P)
+    runs = RUNS_PER_DAY if thermal else 1
+    T1 = len(P)
+    T = T1 * runs
     Eb = e_bulk * 3.6e6
     Em = e_spr * 3.6e6
     chg_b = (LFP_COLD_CHG_C if cold else LFP.chg_c) * e_bulk * 1e3
     pmax_m = LTO.dis_c * e_spr * 1e3
+    if thermal:
+        # converters worth running now counts the cells' own I²R as well
+        p_opt = np.sqrt(CONV_FIXED_W / (CONV_R + LTO.eps1 / (e_spr * 1e3)))
+        amb = np.asarray(thermal["amb"], float)
+        cb, cs = thermal["bulk"], thermal["spr"]
+        uaa_b, uac_b = cb["ua_amb"] * e_bulk, cb["ua_cool"] * e_bulk
+        uaa_m, uac_m = cs["ua_amb"] * e_spr, cs["ua_cool"] * e_spr
+        cth_b, cth_m = LFP.cth * e_bulk, LTO.cth * e_spr
+        tb = float(thermal["park_c"])
+        tm = np.full(n_spr, tb)
+        rec_tb = np.empty(T)
+        rec_tm = np.empty((T, n_spr))
+        heat_b = heat_m = chill = 0.0
+    else:
+        p_opt = P_OPT
 
     y = P[0]
     soc_b = SOC_TOP
@@ -174,13 +238,19 @@ def simulate(P, e_bulk, n_spr=5, e_spr=2.0, tau_b=60.0, tau_a=600.0,
     lost_regen = conv_loss = 0.0
 
     for t in range(T):
-        y += (P[t] - y) * dt / tau_b
+        tt = t % T1
+        if tt == 0:
+            soc_b = SOC_TOP                  # topped up before every run
+        y += (P[tt] - y) * dt / tau_b
         if n_spr:
             p_align = (soc_m.mean() - 0.5) * n_spr * Em / tau_a
             # the bulk is never asked for more charge than it can accept:
             # regen beyond that is offered to the sprinters first
-            pb = max(y - p_align, -chg_b)
-            need = P[t] - pb
+            if cap_c is None:
+                pb = max(y - p_align, -chg_b)
+            else:
+                pb = min(max(P[tt] - p_align, -chg_b), cap_c * e_bulk * 1e3)
+            need = P[tt] - pb
             # which sprinters are available in this direction
             if need >= 0:
                 ok = soc_m > 0.05
@@ -196,7 +266,7 @@ def simulate(P, e_bulk, n_spr=5, e_spr=2.0, tau_b=60.0, tau_a=600.0,
             elif abs(need) < 50:
                 m = 0
             else:
-                m = min(len(order), max(1, int(np.ceil(abs(need) / P_OPT))))
+                m = min(len(order), max(1, int(np.ceil(abs(need) / p_opt))))
             pm = np.zeros(n_spr)
             if m:
                 on = order[:m]
@@ -216,26 +286,73 @@ def simulate(P, e_bulk, n_spr=5, e_spr=2.0, tau_b=60.0, tau_a=600.0,
             soc_m = soc_m - pm * dt / Em
             rec_pm[t] = pm
         else:
-            pb = P[t]
+            pb = P[tt]
         if pb < -chg_b:                      # bulk can't take it: friction brake
             lost_regen += (-chg_b - pb) * dt
             pb = -chg_b
         soc_b -= pb * dt / Eb
         rec_soc_b[t], rec_pb[t] = soc_b, pb
         rec_soc_m[t] = soc_m
+        if thermal:
+            t_amb = amb[tt]
+            q_b = LFP.eps1 * pb * pb / (e_bulk * 1e3)
+            q_m = LTO.eps1 * rec_pm[t] ** 2 / (e_spr * 1e3) if n_spr else 0.0
+            tc_b = t_amb if cb["coolant"] is None else min(t_amb, cb["coolant"])
+            tc_m = t_amb if cs["coolant"] is None else min(t_amb, cs["coolant"])
+            loop_b = uac_b * (tb - tc_b)
+            loop_m = uac_m * (tm - tc_m)
+            out_b = uaa_b * (tb - t_amb) + loop_b
+            out_m = uaa_m * (tm - t_amb) + loop_m
+            if cb["coolant"] is not None and t_amb > cb["coolant"]:
+                chill += max(loop_b, 0) * dt            # chiller does the work
+            if cs["coolant"] is not None and t_amb > cs["coolant"]:
+                chill += np.maximum(loop_m, 0).sum() * dt
+            tb += dt * (q_b - out_b) / cth_b
+            if n_spr:
+                tm = tm + dt * (q_m - out_m) / cth_m
+            heat_b += q_b * dt
+            heat_m += np.sum(q_m) * dt
+            rec_tb[t] = tb
+            rec_tm[t] = tm
 
-    regen_avail = -P[P < 0].sum() * dt
+    regen_avail = -P[P < 0].sum() * dt * runs
     out = dict(soc_b=rec_soc_b, pb=rec_pb, soc_m=rec_soc_m, pm=rec_pm,
                regen_captured=1 - lost_regen / regen_avail,
                conv_loss_kwh=conv_loss / 3.6e6)
-    out["dmg_b"] = cycle_damage(rec_soc_b, rec_pb, e_bulk, LFP)
-    out["life_b"] = life_years(out["dmg_b"], LFP)
+    if not thermal:
+        out["dmg_b"] = cycle_damage(rec_soc_b, rec_pb, e_bulk, LFP)
+        out["life_b"] = life_years(out["dmg_b"], LFP)
+        if n_spr:
+            dm = np.array([cycle_damage(rec_soc_m[:, i], rec_pm[:, i], e_spr,
+                                        LTO) for i in range(n_spr)])
+            out["dmg_m"] = dm
+            out["life_s"] = life_years(dm.max(), LTO)    # weakest link
+            out["eta_s"] = dm.mean() / dm.max()
+        else:
+            out["life_s"] = np.inf
+        return out
+
+    # ---- thermal ageing, per day: each run rainflow-counted on its own ----
+    park = thermal["park_c"]
+    runs_sl = [slice(i * T1, (i + 1) * T1) for i in range(runs)]
+    d_b = sum(cycle_damage(rec_soc_b[s], rec_pb[s], e_bulk, LFP, rec_tb[s])
+              for s in runs_sl)
+    out.update(temp_b=rec_tb, temp_m=rec_tm, heat_b_kwh=heat_b / 3.6e6,
+               heat_m_kwh=heat_m / 3.6e6, heat_kwh=(heat_b + heat_m) / 3.6e6,
+               chill_heat_kwh=chill / 3.6e6, dmg_b=d_b)
+    out["cal_b"] = calendar_per_year(rec_tb, park, LFP)
+    out["life_b"] = 1 / (d_b * DAYS_PER_YEAR + out["cal_b"])
     if n_spr:
-        dm = np.array([cycle_damage(rec_soc_m[:, i], rec_pm[:, i], e_spr, LTO)
-                       for i in range(n_spr)])
-        out["dmg_m"] = dm
-        out["life_s"] = life_years(dm.max(), LTO)        # weakest link
-        out["eta_s"] = dm.mean() / dm.max()
+        lives, dms = [], []
+        for i in range(n_spr):
+            d = sum(cycle_damage(rec_soc_m[s, i], rec_pm[s, i], e_spr, LTO,
+                                 rec_tm[s, i]) for s in runs_sl)
+            cal = calendar_per_year(rec_tm[:, i], park, LTO)
+            dms.append(d * DAYS_PER_YEAR + cal)
+        dms = np.array(dms)
+        out["wear_m"] = dms                               # fraction / year
+        out["life_s"] = 1 / dms.max()                     # weakest link
+        out["eta_s"] = dms.mean() / dms.max()
     else:
         out["life_s"] = np.inf
     return out
