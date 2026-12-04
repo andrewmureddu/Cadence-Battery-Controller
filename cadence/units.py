@@ -71,6 +71,7 @@ class BatteryUnit:
         chg_derate=None,         # [(temp_C, max charge C-rate), ...] breakpoints
         chg_cold_stress=0.0,     # cold-charging (plating) wear, see step()
         conv_min_kw=1e-6,        # below this power the converter idles (no fixed loss)
+        temp0=None,              # starting temperature (default: t_amb)
     ):
         self.name = name
         self.capacity = capacity_kwh
@@ -78,7 +79,8 @@ class BatteryUnit:
         self.soc = soc
         self.soc_min, self.soc_max = soc_min, soc_max
         self.conv_fixed, self.conv_lin, self.r_cell = conv_fixed_kw, conv_lin, r_cell
-        self.t_amb, self.temp = t_amb, t_amb
+        self.t_amb = t_amb
+        self.temp = t_amb if temp0 is None else temp0
         self.c_th, self.r_th = c_th_kj_per_k, r_th_k_per_kw
         self.n100, self.gamma = cycles_to_eol, crate_gamma
         self.cal_years, self.cal_alpha = calendar_years, cal_soc_alpha
@@ -98,7 +100,8 @@ class BatteryUnit:
         self.d_crate = 0.0
         self.d_cal = 0.0
         self.d_plate = 0.0
-        self.temp_max = t_amb
+        self.temp_max = self.temp
+        self.heat_in_kwh = 0.0
         self._tp = [soc]          # SoC turning points
         self._dir = 0
         self._arr_w = 0.0
@@ -130,6 +133,12 @@ class BatteryUnit:
         return min(self.p_max, e_out * 0.95), min(chg, e_in * 0.95)
 
     # ---- dynamics -------------------------------------------------------
+    def add_heat(self, kw, dt):
+        """External heat into the module (heater), applied immediately."""
+        if kw > 0:
+            self.temp += kw * dt / self.c_th
+            self.heat_in_kwh += kw * dt / 3600.0
+
     def _arrhenius(self):
         return 2.0 ** ((self.temp - 25.0) / self.arr_k)
 

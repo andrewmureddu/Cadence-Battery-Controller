@@ -253,7 +253,7 @@ class BusPolicy(RolePolicy):
     def __init__(self, units, dt, arch="three_bus", initial=None, mode="fixed",
                  groups=None, rotate_every_s=2 * 3600, spike_kw=20.0,
                  sprint_target=0.5, k_align_per_h=4.0, conv_kw=None, rest=1.0,
-                 wear_k=1.3, label=None):
+                 wear_k=1.3, label=None, med_first_braking=False):
         if arch not in ("single", "hess", "three_bus", "per_module"):
             raise ValueError(arch)
         initial = list(initial) if initial else ["anchor"] * len(units)
@@ -268,6 +268,7 @@ class BusPolicy(RolePolicy):
         if conv_kw:
             self.conv.update(conv_kw)
         self.rest = rest
+        self.med_first = med_first_braking
         self.realloc = arch in ("single", "per_module")
         self.name = label or f"{arch} {mode}"
         # per-module: health-steered weights for the non-sprinter units
@@ -358,7 +359,11 @@ class BusPolicy(RolePolicy):
         if M:
             m_dis, m_chg = self._bus_caps(M, lims, "mediator")
             share = sum(units[i].capacity for i in M) / cap_l
-            m = min(m_dis, max(-m_chg, self.rest * share * base - align))
+            if self.med_first and base - align < 0:
+                # mediators (e.g. the heated group) take all LFP-side charging first
+                m = max(-m_chg, base - align)
+            else:
+                m = min(m_dis, max(-m_chg, self.rest * share * base - align))
         # 4. anchors take the rest, spill to other buses' headroom
         a = base - align - m
         a_dis, a_chg = self._bus_caps(A, lims, "anchor") if A else (0.0, 0.0)
@@ -392,3 +397,122 @@ class BusPolicy(RolePolicy):
         if not A and not M and not S:
             raise ValueError("no units")
         return u
+
+
+class HeatedBusPolicy(BusPolicy):
+    """BusPolicy plus heaters, for cold operation.
+
+    heat = "none"   no heating on the road
+           "pack"   thermostat on every heatable unit (whole-pack heating)
+           "group"  thermostat only on the current mediators (the heated group)
+
+    `phase` is a zero-argument callable returning "drive", "depot" or "rest".
+    On the road ("drive"), heaters draw from the pool, capped at `heater_kw`.
+    At the depot ("depot", while charging), every unit in `depot_heatable`
+    is held at `depot_setpoint` before it is charged (standard practice for
+    LFP in the cold; the charger supplies it). The cadence and the heated
+    group's braking priority are active only on the road.
+
+    dump = True: braking power that no unit can absorb goes into the heaters
+    (up to `dump_kw` in total, units below `t_max`) instead of the friction
+    brakes: first the heated set, then, with prewarm_next, the units that
+    the cadence will rotate into the group next (warming resting modules).
+    """
+
+    def __init__(self, units, dt, heat="group", heatable=None, setpoint=15.0,
+                 heater_kw=3.0, tau_h_s=120.0, dump=False, dump_kw=6.0, t_max=30.0,
+                 prewarm_next=False, phase=None, depot_setpoint=None,
+                 depot_heatable=None, **kw):
+        super().__init__(units, dt, **kw)
+        if heat not in ("none", "pack", "group"):
+            raise ValueError(heat)
+        self.heat = heat
+        self.heatable = list(range(len(units))) if heatable is None else list(heatable)
+        self.setpoint, self.heater_kw, self.tau_h = setpoint, heater_kw, tau_h_s
+        self.dump, self.dump_kw, self.t_max = dump, dump_kw, t_max
+        self.prewarm_next = prewarm_next
+        self.phase = phase or (lambda: "drive")
+        self.depot_setpoint = depot_setpoint
+        self.depot_heatable = list(depot_heatable) if depot_heatable is not None else list(self.heatable)
+        self._heat_now = 0.0
+        self._med_first_on_shift = self.med_first
+        self.heat_kwh = {"drive": 0.0, "depot": 0.0, "rest": 0.0}
+
+    def dispatch(self, t, p):
+        if self.phase() == "drive":
+            self.med_first = self._med_first_on_shift
+        else:
+            # off shift: no heated-group priority, cadence paused
+            self.med_first = False
+            self.next_rotation = max(self.next_rotation, t + self.rotate_every)
+        return super().dispatch(t, p)
+
+    def _thermostat(self, idx, setpoint, dt):
+        q = {}
+        for i in idx:
+            u = self.units[i]
+            err = setpoint - u.temp
+            if err > -0.5:
+                q[i] = max(0.0, u.c_th * err / self.tau_h + (u.temp - u.t_amb) / u.r_th)
+        total = sum(q.values())
+        if total <= 0:
+            return 0.0
+        scale = min(1.0, self.heater_kw / total)
+        for i, v in q.items():
+            self.units[i].add_heat(v * scale, dt)
+        return total * scale
+
+    def extra_load(self, t, dt):
+        self._heat_now = 0.0
+        ph = self.phase()
+        if ph == "drive" and self.heat != "none":
+            self._heat_now = self._thermostat(self.heated_set(), self.setpoint, dt)
+        elif ph == "depot" and self.depot_setpoint is not None:
+            self._heat_now = self._thermostat(self.depot_heatable, self.depot_setpoint, dt)
+        self.heat_kwh[ph] = self.heat_kwh.get(ph, 0.0) + self._heat_now * dt / 3600.0
+        return self._heat_now
+
+    def heated_set(self):
+        if self.heat == "pack":
+            return list(self.heatable)
+        if self.heat == "group":
+            return [i for i in self.heatable if self.assign[i] == "mediator"]
+        return []
+
+    def _peek_next(self):
+        """The assignment the next ring rotation will produce."""
+        n = len(self.units)
+        if self.mode != "ring":
+            return list(self.assign)
+        nxt = list(self.assign)
+        if self.groups:
+            for g in sorted(set(self.groups)):
+                idx = [i for i in range(n) if self.groups[i] == g]
+                roles = [self.assign[i] for i in idx]
+                roles = roles[-1:] + roles[:-1]
+                for i, r in zip(idx, roles):
+                    nxt[i] = r
+            return nxt
+        return self.assign[-1:] + self.assign[:-1]
+
+    def dump_overflow(self, kw, t, dt):
+        if not self.dump or self.heat == "none" or self.phase() != "drive":
+            return 0.0
+        room = max(0.0, self.dump_kw - self._heat_now)
+        took = 0.0
+        tiers = [self.heated_set()]
+        if self.prewarm_next:
+            nxt = self._peek_next()
+            cur = set(tiers[0])
+            tiers.append([i for i in self.heatable if nxt[i] == "mediator" and i not in cur])
+        for tier in tiers:
+            tier = [i for i in tier if self.units[i].temp < self.t_max]
+            if not tier or room <= 0 or kw - took <= 0:
+                continue
+            give = min(kw - took, room)
+            cap = sum(self.units[i].c_th for i in tier)
+            for i in tier:
+                self.units[i].add_heat(give * self.units[i].c_th / cap, dt)
+            took += give
+            room -= give
+        return took

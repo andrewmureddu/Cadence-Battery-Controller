@@ -119,8 +119,7 @@ the warm sponge the LTO drains into. Rotation then spreads the wear of being the
 group across all the LFP.
 
 This fits the condition from [roles-and-cadence.md](roles-and-cadence.md) exactly: rotation pays
-when a role is indivisible. It is untested. It needs a thermal model with heater power and
-warm-up time.
+when a role is indivisible. Tested in [heated-mediators.md](heated-mediators.md).
 
 **Other open threads:**
 

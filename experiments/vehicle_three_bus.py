@@ -97,12 +97,18 @@ def load_trace(name):
 
 
 class VehicleDay:
-    """Drive for `hours`, then charge at the depot to `full`, then rest."""
+    """Each day: drive for `hours` ("drive"), charge at the depot to `full`
+    ("depot"), then rest ("rest"). `days` consecutive days, state carried
+    over. `on_day_start` (optional) is called before each day's drive."""
 
-    def __init__(self, trace, units, hours, charger_kw=11.0, full=0.9):
+    def __init__(self, trace, units, hours, charger_kw=11.0, full=0.9, days=1,
+                 on_day_start=None):
         self.trace, self.units, self.hours = trace, units, hours
         self.charger, self.full = charger_kw, full
+        self.days, self.on_day_start = days, on_day_start
         self.braking_kwh = 0.0
+        self.phase = "drive"
+        self.charge_hours = []
 
     def _lfp_soc(self):
         lfp = [u for u in self.units if u.kind == "LFP"]
@@ -110,18 +116,25 @@ class VehicleDay:
 
     def __iter__(self):
         n_drive = int(self.hours * 3600)
-        for i in range(n_drive):
-            p = self.trace[i % len(self.trace)]
-            if p < 0:
-                self.braking_kwh += -p / 3600.0
-            yield p
-        t = n_drive
-        while t < 86400 and self._lfp_soc() < self.full:
-            yield -self.charger
-            t += 1
-        while t < 86400:
-            yield 0.0
-            t += 1
+        for _ in range(self.days):
+            self.phase = "drive"
+            if self.on_day_start:
+                self.on_day_start()
+            for i in range(n_drive):
+                p = self.trace[i % len(self.trace)]
+                if p < 0:
+                    self.braking_kwh += -p / 3600.0
+                yield p
+            t = n_drive
+            self.phase = "depot"
+            while t < 86400 and self._lfp_soc() < self.full:
+                yield -self.charger
+                t += 1
+            self.charge_hours.append((t - n_drive) / 3600.0)
+            self.phase = "rest"
+            while t < 86400:
+                yield 0.0
+                t += 1
 
 
 def make_lfp(name, kwh, temp, rng):
@@ -188,7 +201,7 @@ def run_case(label, pool_fn, kw, conv_kw_total, switched, trace, temp, args):
     units = pool_fn(args.seed, temp)
     pol = BusPolicy(units, 1.0, rotate_every_s=args.rotate_h * 3600, label=label, **kw)
     day = VehicleDay(trace, units, args.hours)
-    info = run(units, pol, day, 1.0, k_pool_per_h=0.0)
+    info = run(units, pol, day, 1.0, k_pool_per_h=0.0, phase=lambda: day.phase)
     lfp = [u for u in units if u.kind == "LFP"]
     lto = [u for u in units if u.kind == "LTO"]
     life = lambda u: 1.0 / (u.damage(WEAR_K) * 365.0)
@@ -196,7 +209,7 @@ def run_case(label, pool_fn, kw, conv_kw_total, switched, trace, temp, args):
     cell = sum(u.cost * u.damage(WEAR_K) * 365.0 for u in units)
     hw = (conv_kw_total * CONV_COST + switched * SELECTOR_COST) / HW_YEARS
     loss = sum(u.loss_kwh for u in units)
-    lost = info["unserved_chg_kwh"]
+    lost = info["unserved_chg_by_phase"].get("drive", 0.0)   # braking -> friction brakes
     energy = (lost + loss) * 365.0 * ENERGY_PRICE
     return {
         "label": label,

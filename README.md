@@ -31,6 +31,8 @@ compute, fleets and more.
   loses and why.
 - [`docs/three-bus-vehicle.md`](docs/three-bus-vehicle.md): the three-bus architecture on vehicle
   duty, with LTO doing its real job (spikes and braking) and LFP's cold charge limits modelled.
+- [`docs/heated-mediators.md`](docs/heated-mediators.md): heating a small rotating mediator group
+  in the cold, with braking overflow put into the heaters and resting modules pre-warmed.
 - [`cadence/`](cadence/): the core package (band splitter, dispatch policies, simulation loop,
   battery unit model). Pure Python, no dependencies.
 - [`experiments/`](experiments/): runnable experiments. Each one lists the predictions made before
