@@ -21,6 +21,7 @@ By rotating modules through three roles — **bulk**, **alignment**, and **sprin
 - `/docs/` — design notes, diagrams, and controller logic.  
 - `/figures/` — schematic diagrams and results plots.  
 - [References](references.md) — Zenodo DOIs and related sources.
+- [`/remix/`](remix/README.md) — the controller rederived from the remixed law and run on this repo's stress-test traces.
 
 ---
 
